@@ -1,0 +1,40 @@
+name: Update featured page
+
+on:
+  schedule:
+    - cron: "0 12 * * 1" 
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency: update-featured-page
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: python3 -m unittest generator.test_generator
+
+      - name: Generate
+        run: python3 -m generator ${{ runner.debug == '1' && '--verbose' || '' }}
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add home-*.json
+          if git diff --cached --quiet; then
+            echo "Nothing changed"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Weekly rotation ($(date -u +%F))"
+          git push
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

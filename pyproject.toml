@@ -1,0 +1,9 @@
+[project]
+name = "sileo-featured-page"
+version = "1.0.0"
+description = "Generates Sileo's featured page from the Canister API"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false
