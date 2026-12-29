@@ -3,13 +3,11 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from http.client import HTTPException
 
 from . import config
-from .canister import Canister, Package, fetch
+from .canister import Canister, Package
 
 WORKERS = 6
-IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8")
 
 log = logging.getLogger(__name__)
 
@@ -117,34 +115,6 @@ def load_candidates(api: Canister) -> Candidates:
             month[i],
         )
     return candidates
-
-
-class ImageChecker:
-
-    def __init__(self) -> None:
-        self._results: dict[str, bool] = {}
-
-    def __call__(self, url: str | None) -> bool:
-        if not url:
-            return False
-        if url not in self._results:
-            self._results[url] = self._check(url)
-        return self._results[url]
-
-    @staticmethod
-    def _check(url: str) -> bool:
-        try:
-            data = fetch(url, config.MAX_IMAGE_BYTES + 1)
-        except (OSError, HTTPException, ValueError) as error:
-            log.warning("Rejected image, it didn't load: %s (%s)", url, error)
-            return False
-        if len(data) > config.MAX_IMAGE_BYTES:
-            log.warning("Rejected image, it's over %d bytes: %s", config.MAX_IMAGE_BYTES, url)
-            return False
-        if not data.startswith(IMAGE_SIGNATURES):
-            log.warning("Rejected image, it isn't a PNG, JPEG or GIF: %s", url)
-            return False
-        return True
 
 
 def select(

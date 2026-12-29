@@ -17,18 +17,22 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install image_optim
+        run: sudo gem install --no-document image_optim:0.32.0 image_optim_pack:0.13.1.20260816
 
       - name: Test
-        run: python3 -m unittest generator.test_generator
+        run: uv run --locked python -m unittest generator.test_generator
 
       - name: Generate
-        run: python3 -m generator ${{ runner.debug == '1' && '--verbose' || '' }}
+        run: uv run --locked python -m generator ${{ runner.debug == '1' && '--verbose' || '' }}
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add home-*.json
+          git add home-*.json images
           if git diff --cached --quiet; then
             echo "Nothing changed"
             exit 0

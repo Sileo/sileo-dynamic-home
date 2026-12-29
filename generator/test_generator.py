@@ -6,10 +6,13 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image, ImageCms
+
 from . import config
 from .__main__ import generate
 from .canister import PLACEHOLDER_BANNERS, CanisterError, Package, fetch
-from .selection import ImageChecker, SelectionError, surge
+from .images import ImageCache, ImageError
+from .selection import SelectionError, surge
 
 BOTH = ["iphoneos-arm", "iphoneos-arm64"]
 
@@ -61,6 +64,24 @@ class FakeCanister:
         return [(f"2026-12-{28 - i}T00:00:00+00:00", f"p{first + i}") for i in range(10)]
 
 
+class FakeImages:
+
+    def __init__(self, usable=bool):
+        self.usable = usable
+
+    def add(self, url, width, height):
+        return url
+
+    def save(self):
+        pass
+
+
+def picture(size, color, format="PNG", **options):
+    data = io.BytesIO()
+    Image.new("RGBA" if len(color) == 4 else "RGB", size, color).save(data, format, **options)
+    return data.getvalue()
+
+
 class GeneratorTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -68,7 +89,7 @@ class GeneratorTests(unittest.TestCase):
         self.output = Path(directory.name)
 
     def run_generator(self, api=None, image_ok=bool):
-        generate(self.output, api or FakeCanister(), image_ok)
+        generate(self.output, api or FakeCanister(), FakeImages(image_ok))
         return self.page("iphoneos-arm")
 
     def page(self, architecture):
@@ -94,6 +115,11 @@ class GeneratorTests(unittest.TestCase):
             sorted(path.name for path in self.output.iterdir()),
             ["home-iphoneos-arm.json", "home-iphoneos-arm64.json"],
         )
+
+    def test_pages_are_minified(self):
+        page = self.run_generator()
+        text = (self.output / "home-iphoneos-arm.json").read_text("utf-8")
+        self.assertEqual(text, json.dumps(page, ensure_ascii=False, separators=(",", ":")))
 
     def test_heroes_take_the_banners_and_runners_up_are_hot(self):
         banners, hot, new = self.sections(self.run_generator())
@@ -242,17 +268,124 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(fetch("https://example.com"), b"ok")
         self.assertIn("Attempt 1 of 4 failed, retrying in 2s", logs.output[0])
 
-    def test_logs_rejected_images(self):
-        with (
-            mock.patch("generator.selection.fetch", return_value=b"<html>"),
-            self.assertLogs("generator", "WARNING") as logs,
-        ):
-            self.assertFalse(ImageChecker()("https://example.com/icon.png"))
-        self.assertIn("isn't a PNG, JPEG or GIF", logs.output[0])
-
     def test_surge_favours_growth_over_volume(self):
         self.assertGreater(surge(week=3000, month=4000), surge(week=5000, month=21000))
         self.assertEqual(surge(week=500, month=499), 500)
+
+
+class ImageCacheTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name)
+        self.sources = {}
+        self.optimised = []
+        for name, replacement in (
+            ("fetch", lambda url, limit: self.sources[url][:limit]),
+            ("optimise", self.optimised.extend),
+        ):
+            patch = mock.patch(f"generator.images.{name}", side_effect=replacement)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def save(self, *images):
+        cache = ImageCache(self.output)
+        urls = []
+        for url, width, height in images:
+            self.assertTrue(cache.usable(url))
+            urls.append(cache.add(url, width, height))
+        cache.save()
+        return urls
+
+    def open(self, url):
+        with Image.open(self.output / url.removeprefix(f"{config.BASE_URL}/")) as image:
+            image.load()
+            return image
+
+    def files(self):
+        return {p.relative_to(self.output).as_posix() for p in self.output.rglob("*") if p.is_file()}
+
+    def test_shrinks_images_to_fit_but_never_enlarges_them(self):
+        self.sources = {
+            "wide": picture((3000, 1000), (255, 0, 0)),
+            "small": picture((100, 50), (255, 0, 0)),
+        }
+        wide, small = self.save(("wide", 1280, 720), ("small", 1280, 720))
+        self.assertEqual(self.open(wide).size, (1280, 427))
+        self.assertEqual(self.open(small).size, (100, 50))
+
+    def test_only_transparent_images_stay_png(self):
+        self.sources = {
+            "opaque": picture((400, 400), (255, 0, 0, 255)),
+            "clear": picture((400, 400), (255, 0, 0, 128)),
+        }
+        opaque, clear = self.save(("opaque", 180, 180), ("clear", 180, 180))
+        self.assertRegex(opaque, r"^https://sileo\.github\.io/sileo-dynamic-home/images/180x180/\w{16}\.jpg$")
+        self.assertRegex(clear, r"/images/180x180/\w{16}\.png$")
+        self.assertEqual(self.open(opaque).format, "JPEG")
+        self.assertEqual(self.open(clear).getpixel((90, 90)), (255, 0, 0, 128))
+
+    def test_ignores_unusable_colour_profiles(self):
+        lab = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB")).tobytes()
+        self.sources = {"bad profile": picture((10, 10), (255, 0, 0), icc_profile=lab)}
+        [url] = self.save(("bad profile", 180, 180))
+        red, green, blue = self.open(url).getpixel((5, 5))
+        self.assertGreater(red, 250)
+        self.assertLess(max(green, blue), 5)
+
+    def test_only_optimises_images_that_are_new_or_changed(self):
+        self.sources = {"a": picture((9, 9), (255, 0, 0)), "b": picture((9, 9), (0, 255, 0))}
+        images = [("a", 180, 180), ("b", 180, 180)]
+        first = self.save(*images)
+        self.assertEqual(len(self.optimised), 2)
+        self.assertEqual(self.save(*images), first)
+        self.assertEqual(len(self.optimised), 2)
+        self.sources["b"] = picture((9, 9), (0, 0, 255))
+        second = self.save(*images)
+        self.assertEqual(len(self.optimised), 3)
+        self.assertEqual(second[0], first[0])
+        self.assertNotEqual(second[1], first[1])
+
+    def test_identical_images_share_a_file(self):
+        self.sources = dict.fromkeys(("a", "b"), picture((9, 9), (255, 0, 0)))
+        first, second = self.save(("a", 180, 180), ("b", 180, 180))
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.optimised), 1)
+
+    def test_removes_only_its_own_unused_images(self):
+        self.sources = {"a": picture((9, 9), (255, 0, 0)), "b": picture((9, 9), (0, 255, 0))}
+        self.save(("a", 180, 180))
+        for name in ("images/photo.jpg", "images/180x180/photo.jpg"):
+            (self.output / name).write_bytes(b"")
+        [url] = self.save(("b", 180, 180))
+        self.assertEqual(
+            self.files(),
+            {"images/photo.jpg", "images/180x180/photo.jpg", url.removeprefix(f"{config.BASE_URL}/")},
+        )
+
+    def test_a_failed_optimisation_changes_nothing(self):
+        self.sources = {"a": picture((9, 9), (255, 0, 0)), "b": picture((9, 9), (0, 255, 0))}
+        self.save(("a", 180, 180))
+        before = self.files()
+        with (
+            mock.patch("generator.images.optimise", side_effect=ImageError("broken")),
+            self.assertRaises(ImageError),
+        ):
+            self.save(("b", 180, 180))
+        self.assertEqual(self.files(), before)
+
+    def test_rejects_broken_and_oversized_images(self):
+        whole = picture((300, 300), (255, 0, 0), "JPEG")
+        self.sources = {"html": b"<html>", "cut off": whole[:-200], "huge": whole}
+        cache = ImageCache(self.output)
+        with (
+            mock.patch.object(config, "MAX_IMAGE_BYTES", len(whole) - 1),
+            self.assertLogs("generator", "WARNING") as logs,
+        ):
+            self.assertFalse(any(map(cache.usable, [*self.sources, "", None])))
+        self.assertIn("isn't a valid PNG, JPEG or GIF: html", logs.output[0])
+        self.assertIn("isn't a valid PNG, JPEG or GIF: cut off", logs.output[1])
+        self.assertIn("over", logs.output[2])
 
 
 if __name__ == "__main__":

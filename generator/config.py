@@ -1,3 +1,5 @@
+BASE_URL = "https://sileo.github.io/sileo-dynamic-home"
+
 ARCHITECTURES = ("iphoneos-arm", "iphoneos-arm64")
 
 REPOSITORY_RANKS = (1, 2)
