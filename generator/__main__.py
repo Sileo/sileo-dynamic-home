@@ -36,16 +36,14 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parent.parent,
-        help="directory for the home-*.json files and images (default: the repository root)",
+        default=Path(__file__).resolve().parent.parent / "site",
+        help="directory for the home-*.json files and images (default: site in the repository)",
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="also log every request and skipped package"
     )
     args = parser.parse_args()
     output = args.output
-    if not output.is_dir():
-        parser.error(f"{output} is not a directory")
     if not shutil.which(OPTIMISER):
         parser.error(f"{OPTIMISER} is missing, run: gem install image_optim image_optim_pack logger")
 
@@ -55,6 +53,7 @@ def main() -> int:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     started = time.monotonic()
+    output.mkdir(parents=True, exist_ok=True)
     log.info("Generating the featured page in %s", output)
     try:
         generate(output, Canister(), ImageCache(output))

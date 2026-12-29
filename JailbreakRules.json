@@ -1,0 +1,144 @@
+{
+    "fallback": {
+        "jailbreak": "Unknown Jailbreak",
+        "bootstrap": "Unknown Bootstrap"
+    },
+    "environments": {
+        "simulator": {
+            "jailbreak": "Simulator",
+            "tools": {
+                "dpkgdir": "{bundle}"
+            }
+        },
+        "sandbox": {
+            "tools": {
+                "dpkgdir": "{bundle}"
+            }
+        },
+        "macCatalyst": {
+            "jailbreak": "macOS",
+            "tools": {
+                "chown": "/usr/sbin/chown",
+                "aptmark": "{prefix}/bin/apt-mark",
+                "dpkgdeb": "{prefix}/bin/dpkg-deb",
+                "dpkg": "{prefix}/bin/dpkg",
+                "aptget": "{prefix}/bin/apt-get",
+                "aptkey": "{prefix}/bin/apt-key",
+                "whoami": "/usr/bin/whoami",
+                "RepoIcon": "RepoIcon",
+                "group": "{user}:staff"
+            }
+        }
+    },
+    "jailbreaks": [
+        {
+            "name": "bakera1n",
+            "arm64e": false,
+            "requires": ["/cores/binpack/.installed_overlay"],
+            "bootstrap": { "name": "Procursus", "requires": ["{prefix}/.procursus_strapped"] }
+        },
+        {
+            "name": "palera1n",
+            "arm64e": false,
+            "requires": ["/cores/jbloader"],
+            "bootstrap": { "name": "Procursus", "requires": ["{prefix}/.procursus_strapped"] }
+        },
+        {
+            "name": "palera1n • Legacy",
+            "arm64e": false,
+            "requires": ["/jbin/post.sh"],
+            "bootstrap": { "name": "Procursus", "requires": ["{prefix}/.procursus_strapped"] }
+        },
+        {
+            "name": "XinaA15",
+            "arm64e": true,
+            "requires": ["{prefix}/.installed_xina15"],
+            "bootstrap": { "name": "Procursus" }
+        },
+        {
+            "name": "XinaA15 • Legacy",
+            "arm64e": true,
+            "requires": ["{prefix}/.procursus_strapped"],
+            "bootstrap": { "name": "Procursus/Xina" }
+        },
+        {
+            "name": "Fugu15",
+            "arm64e": true,
+            "requires": ["{prefix}/.installed_fugu15max"],
+            "bootstrap": { "name": "Procursus" }
+        },
+        {
+            "name": "Dopamine",
+            "arm64e": true,
+            "requires": ["{prefix}/.installed_dopamine"],
+            "bootstrap": { "name": "Procursus" }
+        },
+        {
+            "name": "Odysseyra1n",
+            "arm64e": false,
+            "requires": ["/var/checkra1n.dmg", "{prefix}/.procursus_strapped"],
+            "bootstrap": { "name": "Procursus" }
+        },
+        {
+            "name": "checkra1n",
+            "arm64e": false,
+            "requires": ["/var/checkra1n.dmg"],
+            "bootstrap": { "name": "Bingner/Elucubratus" }
+        },
+        {
+            "name": "unc0ver",
+            "requires": ["/.installed_unc0ver"],
+            "bootstrap": { "name": "Bingner/Elucubratus" }
+        },
+        {
+            "name": "Taurine",
+            "requires": ["/taurine/jailbreakd"],
+            "bootstrap": { "name": "Procursus" }
+        },
+        {
+            "name": "Odyssey",
+            "requires": ["/odyssey/jailbreakd"],
+            "bootstrap": { "name": "Procursus" }
+        }
+    ],
+    "bootstraps": {
+        "Bingner/Elucubratus": {
+            "tools": {
+                "mv": "/bin/mv",
+                "chmod": "/bin/chmod",
+                "ln": "/bin/ln",
+                "rm": "/bin/rm",
+                "mkdir": "/bin/mkdir",
+                "cp": "/bin/cp"
+            }
+        }
+    },
+    "tools": {
+        "mv": "{prefix}/usr/bin/mv",
+        "chmod": "{prefix}/usr/bin/chmod",
+        "ln": "{prefix}/usr/bin/ln",
+        "rm": "{prefix}/usr/bin/rm",
+        "mkdir": "{prefix}/usr/bin/mkdir",
+        "cp": "{prefix}/usr/bin/cp",
+        "sourcesListD": "{prefix}/etc/apt/sources.list.d",
+        "alternateSources": "{prefix}/etc/apt/sileo.list.d",
+        "aptPreferences": "{prefix}/etc/apt/preferences",
+        "aptPreferencesD": "{prefix}/etc/apt/preferences.d",
+        "chown": "{prefix}/usr/bin/chown",
+        "aptmark": "{prefix}/usr/bin/apt-mark",
+        "dpkgdeb": "{prefix}/usr/bin/dpkg-deb",
+        "dpkg": "{prefix}/usr/bin/dpkg",
+        "aptget": "{prefix}/usr/bin/apt-get",
+        "aptkey": "{prefix}/usr/bin/apt-key",
+        "gpgPath": "{prefix}/etc/apt/trusted.gpg.d/",
+        "sh": "{prefix}/bin/sh",
+        "sileoLists": "{prefix}/var/lib/apt/sileolists",
+        "lists": "{prefix}/var/lib/apt/lists",
+        "whoami": "{prefix}/usr/bin/whoami",
+        "uicache": "{prefix}/usr/bin/uicache",
+        "dpkgdir": "{prefix}/Library/dpkg",
+        "installRecords": "{prefix}/var/lib/sileo/installs",
+        "RepoIcon": "CydiaIcon",
+        "group": "mobile:mobile"
+    }
+}

@@ -4,41 +4,61 @@ on:
   schedule:
     - cron: "0 12 * * 1" 
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [JailbreakRules.json]
 
 permissions:
   contents: write
   pages: write
+  id-token: write
 
 concurrency: update-featured-page
 
 jobs:
   update:
     runs-on: ubuntu-latest
+    environment: github-pages
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: docs
+          path: site
+
       - uses: astral-sh/setup-uv@v10.4.2
+        if: github.event_name != 'push'
 
       - name: Install image_optim
+        if: github.event_name != 'push'
         run: sudo gem install --no-document image_optim:0.32.0 image_optim_pack:0.13.1.20260816
 
       - name: Test
+        if: github.event_name != 'push'
         run: uv run --locked python -m unittest generator.test_generator
 
       - name: Generate
+        if: github.event_name != 'push'
         run: uv run --locked python -m generator ${{ runner.debug == '1' && '--verbose' || '' }}
 
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Copy jailbreak rules
+        run: cp JailbreakRules.json site/
+
+      - name: Commit to docs
+        working-directory: site
         run: |
-          git add home-*.json images
+          git add .
           if git diff --cached --quiet; then
             echo "Nothing changed"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Weekly rotation ($(date -u +%F))"
+          git commit -m "${{ github.event_name == 'push' && 'Update jailbreak rules' || 'Weekly rotation' }} ($(date -u +%F))"
           git push
-          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
