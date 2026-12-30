@@ -40,6 +40,8 @@ jobs:
 
       - name: Generate
         if: github.event_name != 'push'
+        env:
+          CANISTER_API_KEY: ${{ secrets.CANISTER_API_KEY }}
         run: uv run --locked python -m generator ${{ runner.debug == '1' && '--verbose' || '' }}
 
       - name: Copy jailbreak rules

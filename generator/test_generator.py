@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -10,9 +11,9 @@ from PIL import Image, ImageCms
 
 from . import config
 from .__main__ import generate
-from .canister import PLACEHOLDER_BANNERS, CanisterError, Package, fetch
+from .canister import API, PLACEHOLDER_BANNERS, Canister, CanisterError, Package, fetch
 from .images import ImageCache, ImageError
-from .selection import SelectionError, surge
+from .selection import SelectionError, growth
 
 BOTH = ["iphoneos-arm", "iphoneos-arm64"]
 
@@ -48,14 +49,14 @@ class FakeCanister:
             return []
         return [Package.from_api(item, repository_name) for item in self.data]
 
-    def top_downloads(self, repository, days):
+    def trending(self, repository):
         if repository != "havoc":
             return {}
-        week = {f"p{i}": 1000 - i for i in range(20)} | {"some.library": 9999}
-        return week if days == 7 else {k: v for k, v in week.items() if k != "p0"}
+        return {f"p{i}": (1000 - i, 100) for i in range(20)} | {"some.library": (9999, 0)}
 
-    def downloads(self, repository, package, days):
-        return 1000
+    def downloads(self, package):
+        counts = [self.trending(repository).get(package, (0, 0)) for repository in ("havoc", "skitty")]
+        return tuple(map(sum, zip(*counts)))
 
     def changes(self, repository, kind):
         if repository != "havoc":
@@ -74,6 +75,15 @@ class FakeImages:
 
     def save(self):
         pass
+
+
+TRENDING = b'{"data": {"packages": [{"key": "p0", "label": "P0", "value": 30, "previous": 10}]}}'
+
+
+def response(data, headers=()):
+    body = io.BytesIO(data)
+    body.headers = dict(headers)
+    return body
 
 
 def picture(size, color, format="PNG", **options):
@@ -207,10 +217,10 @@ class GeneratorTests(unittest.TestCase):
                     return [Package.from_api(item, repository_name) for item in extra]
                 return super().packages(repository, repository_name, category)
 
-            def top_downloads(self, repository, days):
+            def trending(self, repository):
                 if repository == "skitty":
-                    return {"p5": 5000, "extra": 4000}
-                return super().top_downloads(repository, days)
+                    return {"p5": (5000, 100), "extra": (3000, 100)}
+                return super().trending(repository)
 
         buttons = self.views(self.run_generator(TwoRepositories()), "Button")[:3]
         self.assertEqual(
@@ -220,6 +230,26 @@ class GeneratorTests(unittest.TestCase):
             ],
             [["P5", "Havoc"], ["Extra", "Skitty"], ["P0", "Havoc"]],
         )
+
+    def test_moving_to_another_repository_is_not_growth(self):
+        class Moved(FakeCanister):
+            def trending(self, repository):
+                moved = {"p30": (5000, 0)} if repository == "havoc" else {}
+                return super().trending(repository) | moved
+
+            def downloads(self, package):
+                return (5500, 5000) if package == "p30" else super().downloads(package)
+
+        banners, hot, _ = self.sections(self.run_generator(Moved()))
+        self.assertEqual(banners + hot, ids(*range(11)))
+
+    def test_only_the_shortlist_is_looked_up(self):
+        api = FakeCanister()
+        api.downloads = mock.Mock(side_effect=api.downloads)
+        with mock.patch("generator.selection.SHORTLIST", 8):
+            banners, hot, _ = self.sections(self.run_generator(api))
+        self.assertEqual(api.downloads.call_count, 8)
+        self.assertEqual(banners + hot, ids(*range(11)))
 
     def test_packages_must_support_the_pages_architecture(self):
         self.run_generator(FakeCanister(p0={"architectures": ["iphoneos-arm64"]}))
@@ -259,7 +289,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("Hero banners: skipped P0, no usable banner", output)
 
     def test_logs_retries(self):
-        responses = [urllib.error.URLError("reset"), io.BytesIO(b"ok")]
+        responses = [urllib.error.URLError("reset"), response(b"ok")]
         with (
             mock.patch("urllib.request.urlopen", side_effect=responses),
             mock.patch("time.sleep"),
@@ -268,9 +298,72 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(fetch("https://example.com"), b"ok")
         self.assertIn("Attempt 1 of 4 failed, retrying in 2s", logs.output[0])
 
-    def test_surge_favours_growth_over_volume(self):
-        self.assertGreater(surge(week=3000, month=4000), surge(week=5000, month=21000))
-        self.assertEqual(surge(week=500, month=499), 500)
+    def test_growth_beats_volume_but_ignores_tiny_packages(self):
+        self.assertGreater(growth(week=3000, previous=1000), growth(week=50000, previous=40000))
+        self.assertGreater(growth(week=6514, previous=177), growth(week=1701, previous=0))
+        self.assertGreater(growth(week=1701, previous=0), growth(week=50, previous=0))
+
+
+class CanisterTests(unittest.TestCase):
+    def request(self, key, *responses):
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen,
+            mock.patch("time.sleep") as self.sleep,
+            self.assertLogs("generator", "DEBUG") as logs,
+        ):
+            try:
+                self.trending = Canister(key).trending("havoc")
+            finally:
+                self.logs = "\n".join(logs.output)
+                self.requests = [call.args[0] for call in urlopen.call_args_list]
+
+    def test_reads_trending_packages(self):
+        self.request("", response(TRENDING, {"X-RateLimit-Limit": "120"}))
+        self.assertEqual(self.trending, {"p0": (30, 10)})
+        self.assertEqual(
+            self.requests[0].full_url, f"{API}/stats/trending?repository=havoc&range=7d&limit=50"
+        )
+        self.assertFalse(self.requests[0].has_header("Authorization"))
+        self.assertIn("without an API key, requests per minute: 120", self.logs)
+
+    def test_a_package_without_history_had_no_downloads_before(self):
+        with mock.patch(
+            "urllib.request.urlopen", return_value=response(b'{"data": {"value": 7, "previous": null}}')
+        ):
+            self.assertEqual(Canister().downloads("p0"), (7, 0))
+
+    def test_sends_the_key_but_never_logs_or_forwards_it(self):
+        self.request("cnstr_secret", response(TRENDING, {"X-RateLimit-Limit": "600"}))
+        [request] = self.requests
+        self.assertEqual(request.get_header("Authorization"), "Bearer cnstr_secret")
+        self.assertNotIn("Authorization", request.headers)
+        self.assertIn("with an API key, requests per minute: 600", self.logs)
+        self.assertNotIn("cnstr_secret", self.logs)
+
+    def test_images_are_requested_without_the_key(self):
+        with (
+            mock.patch.dict("os.environ", {"CANISTER_API_KEY": "cnstr_secret"}),
+            mock.patch("urllib.request.urlopen", return_value=response(b"ok")) as urlopen,
+        ):
+            fetch("https://example.com/icon.png")
+        self.assertFalse(urlopen.call_args.args[0].has_header("Authorization"))
+
+    def test_a_rejected_key_stops_straight_away(self):
+        error = urllib.error.HTTPError(API, 401, "Unauthorized", {}, None)
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=error) as urlopen,
+            self.assertRaisesRegex(CanisterError, "rejected the API key"),
+        ):
+            Canister("cnstr_secret").trending("havoc")
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_waits_as_long_as_the_rate_limit_says(self):
+        def limited(wait):
+            return urllib.error.HTTPError(API, 429, "Too Many Requests", {"Retry-After": wait}, None)
+
+        self.request("", limited("41"), limited("3600"), limited("soon"), response(TRENDING))
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [42, 60, 8])
+        self.assertEqual(self.trending, {"p0": (30, 10)})
 
 
 class ImageCacheTests(unittest.TestCase):

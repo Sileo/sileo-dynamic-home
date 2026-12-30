@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import os
 import shutil
 import sys
 import time
@@ -10,6 +11,8 @@ from . import config, layout
 from .canister import Canister, CanisterError
 from .images import OPTIMISER, ImageCache, ImageError
 from .selection import SelectionError, load_candidates, select
+
+API_KEY = "CANISTER_API_KEY"
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +59,8 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     log.info("Generating the featured page in %s", output)
     try:
-        generate(output, Canister(), ImageCache(output))
+        api = Canister(os.environ.get(API_KEY, "").strip())
+        generate(output, api, ImageCache(output))
     except (CanisterError, ImageError, SelectionError) as error:
         log.error("Stopped after %.0fs, nothing was written: %s", time.monotonic() - started, error)
         return 1

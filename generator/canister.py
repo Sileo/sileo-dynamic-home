@@ -6,12 +6,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from email.message import Message
 from http.client import HTTPException
 
-API = "https://api.canister.me/v2"
+API = "https://api.tale.me/v4/canister-services"
 USER_AGENT = "featured-page-generator/1.0"
 TIMEOUT = 30
 ATTEMPTS = 4
+MAX_DELAY = 60
 PLACEHOLDER_BANNERS = {"https://chariz.com/img/generic-product-header.jpg"}
 
 log = logging.getLogger(__name__)
@@ -59,21 +61,26 @@ def _https(url: str | None) -> str | None:
 
 
 def fetch(url: str, limit: int = -1) -> bytes:
-    """GET a URL, retrying rate limits, server errors and dropped connections."""
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    return send(urllib.request.Request(url), limit)[0]
+
+
+def send(request: urllib.request.Request, limit: int = -1) -> tuple[bytes, Message]:
+    url = request.full_url
+    request.add_header("User-Agent", USER_AGENT)
     for attempt in range(1, ATTEMPTS + 1):
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
                 data = response.read(limit)
             log.debug("GET %s (%d bytes, %.1fs)", url, len(data), time.monotonic() - started)
-            return data
+            return data, response.headers
         except (OSError, HTTPException) as error:  # URLError, HTTPError and timeouts
             code = getattr(error, "code", None)
             permanent = code is not None and code != 429 and code < 500
             if permanent or attempt == ATTEMPTS:
                 raise
-            delay = 2**attempt
+            wait = (getattr(error, "headers", None) or {}).get("Retry-After", "")
+            delay = min(int(wait) + 1, MAX_DELAY) if wait.isdigit() else 2**attempt
             log.warning(
                 "Attempt %d of %d failed, retrying in %ds: %s (%s)", attempt, ATTEMPTS, delay, url, error
             )
@@ -82,12 +89,30 @@ def fetch(url: str, limit: int = -1) -> bytes:
 
 
 class Canister:
+    def __init__(self, key: str = "") -> None:
+        self._key = key
+        self._rate_limit: str | None = None
+
     def _get(self, path: str, **params):
         url = f"{API}{path}?{urllib.parse.urlencode(params)}"
+        request = urllib.request.Request(url)
+        if self._key:
+            request.add_unredirected_header("Authorization", f"Bearer {self._key}")
         try:
-            return json.loads(fetch(url))["data"]
+            data, headers = send(request)
+            data = json.loads(data)["data"]
         except (OSError, HTTPException, ValueError, KeyError) as error:
+            if getattr(error, "code", None) == 401:
+                raise CanisterError("Canister rejected the API key, it's wrong or revoked") from error
             raise CanisterError(f"GET {url} failed: {error!r}") from error
+        if self._rate_limit is None:
+            self._rate_limit = headers.get("X-RateLimit-Limit", "unknown")
+            log.info(
+                "Using Canister %s an API key, requests per minute: %s",
+                "with" if self._key else "without",
+                self._rate_limit,
+            )
+        return data
 
     def repositories(self, rank: int) -> dict[str, str]:
         data = self._get("/jailbreak/repository/ranking", rank=rank)
@@ -107,17 +132,13 @@ class Canister:
             if item.get("visible", True) and not item.get("removed_at")
         ]
 
-    def top_downloads(self, repository: str, days: int) -> dict[str, int]:
-        data = self._get(
-            "/stats/breakdown", by="package", repository=repository, range=f"{days}d", limit=25
-        )
-        return {g["key"]: g["value"] for g in data["groups"] if g["key"] not in ("other", "unknown")}
+    def trending(self, repository: str) -> dict[str, tuple[int, int]]:
+        data = self._get("/stats/trending", repository=repository, range="7d", limit=50)
+        return {package["key"]: (package["value"], package["previous"]) for package in data["packages"]}
 
-    def downloads(self, repository: str, package: str, days: int) -> int:
-        data = self._get(
-            "/stats/stat", metric="downloads", repository=repository, package=package, range=f"{days}d"
-        )
-        return data["value"]
+    def downloads(self, package: str) -> tuple[int, int]:
+        data = self._get("/stats/stat", metric="downloads", package=package, range="7d")
+        return data["value"], data["previous"] or 0
 
     def changes(self, repository: str, kind: str) -> list[tuple[str, str]]:
         data = self._get("/activity/changes", repository=repository, kind=kind, limit=200)

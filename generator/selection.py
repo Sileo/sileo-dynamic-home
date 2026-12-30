@@ -1,5 +1,4 @@
 import logging
-from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -8,6 +7,8 @@ from . import config
 from .canister import Canister, Package
 
 WORKERS = 6
+SMOOTHING = 100
+SHORTLIST = 100
 
 log = logging.getLogger(__name__)
 
@@ -26,8 +27,7 @@ class Selection:
 @dataclass(frozen=True)
 class Repository:
     packages: list[Package]
-    week: dict[str, int]
-    month: dict[str, int]
+    trending: dict[str, tuple[int, int]]
     added: list[tuple[str, str]]
     updated: list[tuple[str, str]]
 
@@ -39,8 +39,8 @@ class Candidates:
     new: list[str]
 
 
-def surge(week: int, month: int) -> float:
-    return week - max(month - week, 0) * 7 / 23
+def growth(week: int, previous: int) -> float:
+    return (week + SMOOTHING) / (previous + SMOOTHING)
 
 
 def load_repository(api: Canister, slug: str, name: str) -> Repository:
@@ -51,12 +51,9 @@ def load_repository(api: Canister, slug: str, name: str) -> Repository:
         if package.id not in config.BLOCKED_PACKAGES
     ]
     known = {package.id for package in packages}
-    week = {i: count for i, count in api.top_downloads(slug, 7).items() if i in known}
-    month = api.top_downloads(slug, 30)
     repository = Repository(
         packages=packages,
-        week=week,
-        month={i: month[i] if i in month else api.downloads(slug, i, 30) for i in week},
+        trending={i: counts for i, counts in api.trending(slug).items() if i in known},
         added=api.changes(slug, "added"),
         updated=api.changes(slug, "updated"),
     )
@@ -64,7 +61,7 @@ def load_repository(api: Canister, slug: str, name: str) -> Repository:
         "Loaded %s: %d packages, %d trending, %d added, %d updated",
         name,
         len(packages),
-        len(week),
+        len(repository.trending),
         len(repository.added),
         len(repository.updated),
     )
@@ -84,19 +81,24 @@ def load_candidates(api: Canister) -> Candidates:
         repositories = list(executor.map(lambda source: load_repository(api, *source), sources))
 
     packages: dict[str, Package] = {}
-    week: Counter[str] = Counter()
-    month: Counter[str] = Counter()
+    fastest: dict[str, float] = {}
     for repository in repositories:
         for package in repository.packages:
             packages.setdefault(package.id, package)
-        week.update(repository.week)
-        month.update(repository.month)
+        for i, counts in repository.trending.items():
+            fastest[i] = max(growth(*counts), fastest.get(i, 0))
+
+    ranked = sorted(fastest, key=fastest.__getitem__, reverse=True)
+    shortlist = ranked[:SHORTLIST]
+    with ThreadPoolExecutor(WORKERS) as executor:
+        downloads = dict(zip(shortlist, executor.map(api.downloads, shortlist)))
+    shortlist.sort(key=lambda i: growth(*downloads[i]), reverse=True)
 
     added = sorted((change for r in repositories for change in r.added), reverse=True)
     updated = sorted((change for r in repositories for change in r.updated), reverse=True)
     candidates = Candidates(
         packages=packages,
-        trending=sorted(week, key=lambda i: surge(week[i], month[i]), reverse=True),
+        trending=shortlist + ranked[SHORTLIST:],
         new=list(dict.fromkeys(i for _, i in added + updated if i in packages)),
     )
     log.info(
@@ -105,14 +107,13 @@ def load_candidates(api: Canister) -> Candidates:
         len(candidates.trending),
         len(candidates.new),
     )
-    for position, i in enumerate(candidates.trending, 1):
+    for position, i in enumerate(shortlist, 1):
         log.debug(
-            "Trending %d: %s, %+.0f on its usual week (7 days: %d, 30 days: %d)",
+            "Trending %d: %s, growth %.1f (this week: %d, last week: %d)",
             position,
             packages[i].name,
-            surge(week[i], month[i]),
-            week[i],
-            month[i],
+            growth(*downloads[i]),
+            *downloads[i],
         )
     return candidates
 
