@@ -5,10 +5,9 @@ from .canister import Package
 from .selection import Selection
 
 ICON_SIZE = 60
-ICON_SCALE = 3
-BANNER_WIDTH = 640
-BANNER_HEIGHT = 360
-BANNER_SCALE = 2
+BANNER_WIDTH = 272
+BANNER_HEIGHT = 153
+SCALE = 3
 SECONDARY_COLOR = {"light_theme": "#6c6c70", "dark_theme": "#aeaeb2"}
 
 ImageURL = Callable[[str, int, int], str]
@@ -55,26 +54,29 @@ def _package_button(package: Package, *children: dict) -> dict:
 def _hero(package: Package, image_url: ImageURL) -> dict:
     banner = _view(
         "ImageView",
-        url=image_url(package.banner, BANNER_WIDTH * BANNER_SCALE, BANNER_HEIGHT * BANNER_SCALE),
+        url=image_url(package.banner, BANNER_WIDTH * SCALE, BANNER_HEIGHT * SCALE),
         alt_text="",
         image_size={"width": BANNER_WIDTH, "height": BANNER_HEIGHT},
         corner_radius=10,
     )
     return _package_button(
-        package, banner, _spacer(6), *_labels(package.name, package.repository_name), _spacer(16)
+        package, banner, _spacer(6), *_labels(package.name, package.repository_name)
     )
 
 
-def _heroes(packages: list[Package], image_url: ImageURL) -> list[dict]:
-    heroes = [_hero(package, image_url) for package in packages]
-    pairs = [heroes[i : i + 2] for i in range(0, len(heroes), 2)]
-    return [_row(*pair) if len(pair) == 2 else pair[0] for pair in pairs]
+def _heroes(packages: list[Package], image_url: ImageURL) -> dict:
+    return _view(
+        "StackView",
+        orientation="horizontal",
+        scrolling_item_width=BANNER_WIDTH,
+        children=[_hero(package, image_url) for package in packages],
+    )
 
 
 def _package(package: Package, image_url: ImageURL) -> dict:
     icon = _view(
         "ImageView",
-        url=image_url(package.icon, ICON_SIZE * ICON_SCALE, ICON_SIZE * ICON_SCALE),
+        url=image_url(package.icon, ICON_SIZE * SCALE, ICON_SIZE * SCALE),
         alt_text="",
         image_size={"width": ICON_SIZE, "height": ICON_SIZE},
         corner_radius=14,
@@ -105,8 +107,8 @@ def render(selection: Selection, image_url: ImageURL) -> dict:
     return {
         "children": [
             _spacer(12),
-            *_heroes(selection.banners, image_url),
-            _spacer(8),
+            _heroes(selection.banners, image_url),
+            _spacer(24),
             _view(
                 "StackView",
                 orientation="vertical",

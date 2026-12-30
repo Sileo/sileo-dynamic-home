@@ -178,12 +178,17 @@ class GeneratorTests(unittest.TestCase):
         ]
         self.assertEqual(titles, ["Hot Right Now", "New Releases"])
 
-    def test_an_odd_banner_gets_its_own_row(self):
-        with mock.patch.object(config, "BANNER_COUNT", 3):
-            page = self.run_generator()
-            self.assertEqual(self.sections(page)[0], ids(0, 1, 2))
-        rows = [view["name"] for view in page["children"] if view["name"] in ("StackView", "Button")]
-        self.assertEqual(rows[:2], ["StackView", "Button"])
+    def test_banners_scroll_sideways_in_one_row(self):
+        page = self.run_generator()
+        [row] = [
+            v for v in self.views(page, "StackView") if "scrolling_item_width" in v["properties"]
+        ]
+        self.assertEqual(row["properties"]["orientation"], "horizontal")
+        self.assertEqual(len(self.views(row, "Button")), config.BANNER_COUNT)
+        self.assertEqual(
+            {view["properties"]["image_size"]["width"] for view in self.views(row, "ImageView")},
+            {row["properties"]["scrolling_item_width"]},
+        )
 
     def test_urls_are_escaped(self):
         page = self.run_generator(FakeCanister(p0={"header_url": "https://example.com/a b%20c.png?d=é"}))
